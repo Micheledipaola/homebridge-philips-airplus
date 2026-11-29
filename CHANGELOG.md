@@ -2,10 +2,12 @@
 
 The Home Assistant integration in `custom_components/` is unchanged from upstream and keeps its own history.
 
-## 0.6.0 — 2026-11-29
+## 0.6.0-beta.0 — 2026-11-29
 
 - New: **local purifiers**. Purifiers that are not on the Philips cloud used by the plugin, such as the AC4236 (Series 4000i), can be added by IP address in Devices (`"host": "192.168.1.50", "model": "AC4236"`) and are controlled on the local network over encrypted CoAP, the protocol of aioairctrl. AC4236: power, Auto, Sleep, Speed 1, Speed 2, Turbo, PM2.5, allergen index, filter and pre-filter, display brightness and child lock. Other CoAP models get everything except fan speeds. No Philips login is needed for local purifiers. Not yet tested on a real AC4236.
 - New: **child lock** ("Lock Physical Controls" in the purifier's settings in the Home app) on purifiers that report one: property `D03103` on Air+ cloud models, `cl` on local ones. Shown after the purifier first reports it; option `childLock` hides it.
+- New option **Turn the display off with Sleep** (`sleepDisplayOff`, default off): turning Sleep on from HomeKit also turns the display off, and turning Sleep off restores its brightness. Only on purifiers that show the Display control.
+- Beta: published on npm under the `beta` tag, so it is not installed by normal updates.
 
 ## 0.5.5 — 2026-11-29
 

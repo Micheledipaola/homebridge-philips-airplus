@@ -42,6 +42,10 @@ jobs:
           v="$(node -p "require('./package.json').version")"; n="$(node -p "require('./package.json').name")"
           if npm view "$n@$v" version >/dev/null 2>&1; then echo "$n@$v already published"; echo "skip=true" >> "$GITHUB_OUTPUT"; fi
       - if: steps.check.outputs.skip != 'true'
-        run: npm publish --provenance --access public
+        # Pre-releases (x.y.z-beta.n) go to the "beta" tag, so normal updates keep the stable version.
+        run: |
+          v="$(node -p "require('./package.json').version")"
+          case "$v" in *-*) tag=beta ;; *) tag=latest ;; esac
+          npm publish --provenance --access public --tag "$tag"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

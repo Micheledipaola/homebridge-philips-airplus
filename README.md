@@ -97,6 +97,7 @@ The refresh token rotates on every use; the plugin keeps the current one in `<ho
 | `filterAlerts` | `false` | Add a contact sensor per filter that opens when it needs replacing / cleaning, so the Home app can notify you (turn on notifications for the sensors in Home) |
 | `sleepSwitch` | `true` | Show the Sleep mode switch |
 | `sleepSwitchStyle` | `switch` | `purifier` shows the Sleep control as a second air purifier (purifier icon in Home) that only turns Sleep on/off |
+| `sleepDisplayOff` | `false` | Turning Sleep on from HomeKit also turns the display off; turning Sleep off restores its brightness (purifiers that show the Display control) |
 | `linkComponents` | `false` | Link Sleep, air quality and filters to the purifier. Off: each gets its own labelled tile in the purifier's combined view. On: Home shows them as controls inside the purifier, without labels |
 | `displayLight` | `true` | Show the display light |
 | `childLock` | `true` | Show the child lock in the purifier's settings (purifiers that report one) |

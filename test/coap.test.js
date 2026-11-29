@@ -156,3 +156,24 @@ test('an unreachable purifier is retried, not fatal', async (t) => {
   assert.equal(dev.conn.connected, false);
   assert.ok(dev.model, 'services exist before the first answer, so the accessory is registered');
 });
+
+test('sleepDisplayOff: Sleep turns the display off and leaving it restores the level', async (t) => {
+  const { device, acc, stop } = await setup({ pwr: '1', mode: 'AG', aqil: 75 }, { sleepDisplayOff: true });
+  t.after(stop);
+  const sleep = acc.getServiceById(Service.Switch, 'sleep').getCharacteristic(Characteristic.On);
+  await sleep.handleSetRequest(true);
+  await waitFor(() => device.state.mode === 'S' && device.state.aqil === 0, 'sleep with display off');
+  assert.equal(acc.context.lightBeforeSleep, 75);
+  await sleep.handleSetRequest(false);
+  await waitFor(() => device.state.mode === 'AG' && device.state.aqil === 75, 'auto with display restored');
+  assert.equal(acc.context.lightBeforeSleep, undefined);
+});
+
+test('without sleepDisplayOff the display is left alone', async (t) => {
+  const { device, acc, stop } = await setup({ pwr: '1', mode: 'AG', aqil: 75 });
+  t.after(stop);
+  await acc.getServiceById(Service.Switch, 'sleep').getCharacteristic(Characteristic.On).handleSetRequest(true);
+  await waitFor(() => device.state.mode === 'S', 'sleep');
+  assert.equal(device.state.aqil, 75);
+  assert.ok(device.controls.every((c) => c.aqil === undefined));
+});

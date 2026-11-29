@@ -623,13 +623,43 @@ class PurifierAccessory {
     if (on === this._isSleep()) return;
     if (on) {
       this._setMode(this.sleepModeName);
+      this._sleepDisplay(true);
     } else {
       // leave Sleep: back to Auto if the model has it, else the last manual speed
       const auto = Object.keys(this.model.modes).find((m) => m.toLowerCase() === 'auto');
       const back = auto || (this.speeds.includes(this.lastManualMode) && this.lastManualMode !== this.sleepModeName ? this.lastManualMode : this.speeds[1] || this.speeds[0]);
       this._setMode(back);
+      this._sleepDisplay(false);
     }
     setTimeout(() => this._pushAll(), 0);
+  }
+
+  /**
+   * sleepDisplayOff: turning Sleep on from HomeKit also turns the display off,
+   * and turning Sleep off restores the level it had. Only for purifiers whose
+   * display control is shown (a light property is known).
+   */
+  _sleepDisplay(entering) {
+    if (this.platform.config.sleepDisplayOff !== true || !this.light) return;
+    const key = this._lightKey();
+    if (!key) return;
+    const ctx = this.accessory.context;
+    if (entering) {
+      const raw = this._lightRaw();
+      if (raw === null || raw <= 0) return;
+      ctx.lightBeforeSleep = raw;
+      this.log.info('Display off for Sleep');
+      this.conn.setControl({ [key]: 0 });
+      this.state[key] = 0;
+    } else if (ctx.lightBeforeSleep) {
+      const raw = ctx.lightBeforeSleep;
+      delete ctx.lightBeforeSleep;
+      if (this._lightOn()) return; // turned back on by hand in the meantime
+      this.log.info(`Display back to ${raw} after Sleep`);
+      this.conn.setControl({ [key]: raw });
+      this.state[key] = raw;
+    }
+    this.platform.updateAccessory(this.accessory);
   }
 
   /** @param {number|null} brightness 0 = off, null = "on" at the last level */
