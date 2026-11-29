@@ -1,8 +1,8 @@
 {
   "name": "homebridge-philips-airplus-cloud",
   "displayName": "Philips Air+",
-  "version": "0.5.5",
-  "description": "Homebridge plugin for Philips Air+ / PureProtect air purifiers via the Philips (Versuni) cloud — the same MQTT protocol used by the Air+ app and Google Home.",
+  "version": "0.6.0",
+  "description": "Homebridge plugin for Philips Air+ / PureProtect air purifiers via the Philips (Versuni) cloud — the same MQTT protocol used by the Air+ app — plus local CoAP control for models not on that cloud (AC4236).",
   "main": "src/index.js",
   "license": "MIT",
   "repository": {
@@ -21,7 +21,10 @@
     "air+",
     "airplus",
     "versuni",
-    "homekit"
+    "homekit",
+    "coap",
+    "ac4236",
+    "child lock"
   ],
   "engines": {
     "node": "^22 || ^24 || ^26",

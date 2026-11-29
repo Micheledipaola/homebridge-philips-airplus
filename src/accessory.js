@@ -4,6 +4,7 @@
 // Filter Maintenance (main filter and pre-filter cleaning).
 
 const { DeviceConnection } = require('./connection');
+const { CoapConnection } = require('./coap');
 const { findModel, speedModes, modeName } = require('./models');
 const C = require('./constants');
 
@@ -32,6 +33,9 @@ const FALLBACK_MODEL = {
 // kongo09/philips-airpurifier-coap.
 const LIGHT_KEYS = ['D03104', 'D03105', 'D0312D'];
 
+// Child lock on Air+ cloud devices (homebridge-philips-air-purifier-complete).
+const LOCK_KEYS = ['D03103'];
+
 // Bump to re-apply default service labels once on existing accessories.
 const NAMES_VERSION = 2;
 
@@ -58,7 +62,12 @@ function pm25ToAirQuality(pm) {
 }
 
 class PurifierAccessory {
-  constructor(platform, accessory, { account, mqttConnect } = {}) {
+  /**
+   * @param {object} [opts]
+   * @param {{host: string, port?: number, model?: string}} [opts.local] control the
+   *   purifier over local CoAP instead of the Philips cloud
+   */
+  constructor(platform, accessory, { account, mqttConnect, local, createSocket } = {}) {
     this.platform = platform;
     this.api = platform.api;
     this.accessory = accessory;
@@ -78,7 +87,12 @@ class PurifierAccessory {
     this.lastManualMode = accessory.context.lastManualMode || null;
     this.filterThreshold = platform.config.filterChangeThreshold ?? 10;
 
-    this.conn = new DeviceConnection({ account, uuid: accessory.context.uuid, log: this.log, mqttConnect });
+    if (local) {
+      this.conn = new CoapConnection({ ...local, log: this.log, createSocket });
+      this.fixedProfile = this.conn.profile;
+    } else {
+      this.conn = new DeviceConnection({ account, uuid: accessory.context.uuid, log: this.log, mqttConnect });
+    }
     this.diag = !!platform.config.logDeviceData;
     this.conn.on('connected', () => {
       this.conn.requestAll();
@@ -95,7 +109,8 @@ class PurifierAccessory {
     // models.yaml entry, wait for the device to report its exact code on the
     // Config port instead of starting with the reduced fallback profile.
     const known = accessory.context.model;
-    if (known && findModel(known)) this._applyModel(known, false);
+    if (this.fixedProfile) this._applyModel(known || this.fixedProfile.key, false);
+    else if (known && findModel(known)) this._applyModel(known, false);
     else this.log.info(`Model ${known ? `${known} ` : ''}not identified yet; waiting for the device to report it`);
 
     this._setInfo();
@@ -141,7 +156,7 @@ class PurifierAccessory {
   // ---------------------------------------------------------------- model
 
   _applyModel(ctn, persist = true) {
-    const model = findModel(ctn);
+    const model = this.fixedProfile || findModel(ctn);
     if (!model) {
       this.log.warn(`Model ${ctn} is not in models.yaml: exposing power, PM2.5 and filters only`);
     }
@@ -357,6 +372,7 @@ class PurifierAccessory {
     }
 
     this._setupLight();
+    this._setupLock();
 
     if ((this.accessory.context.namesVersion || 0) < NAMES_VERSION) {
       this.accessory.context.namesVersion = NAMES_VERSION;
@@ -384,6 +400,59 @@ class PurifierAccessory {
       .onGet(() => this._lightBrightness())
       .onSet((v) => this._setLight(v));
     this.light = s;
+  }
+
+  /** Child lock: a control in the purifier's settings, once the device reports it. */
+  _setupLock() {
+    const { Characteristic } = this.hap;
+    const key = this._lockKey();
+    const p = this.purifier;
+    if (!p) return;
+    if (!key || this.platform.config.childLock === false) {
+      if (p.testCharacteristic(Characteristic.LockPhysicalControls)) p.removeCharacteristic(p.getCharacteristic(Characteristic.LockPhysicalControls));
+      this.lockReady = false;
+      return;
+    }
+    if (this.lockReady) return;
+    p.getCharacteristic(Characteristic.LockPhysicalControls)
+      .onGet(() => this._lockState())
+      .onSet((v) => this._setLock(v));
+    this.lockReady = true;
+  }
+
+  _lockKey() {
+    const fromModel = this._prop('child_lock');
+    if (fromModel) return this.state[fromModel] !== undefined || this.accessory.context.lockKey === fromModel ? fromModel : null;
+    if (this.accessory.context.lockKey) return this.accessory.context.lockKey;
+    return LOCK_KEYS.find((k) => this.state[k] !== undefined) || null;
+  }
+
+  _lockState() {
+    const key = this._lockKey();
+    const v = key ? Number(this.state[key]) : 0;
+    return v ? 1 : 0; // CONTROL_LOCK_ENABLED : CONTROL_LOCK_DISABLED
+  }
+
+  async _setLock(v) {
+    this._ensureConnected();
+    const key = this._lockKey();
+    if (!key) return;
+    const on = v === 1 ? 1 : 0;
+    if (on === this._lockState()) return;
+    this.log.info(`Child lock ${on ? 'on' : 'off'}`);
+    this.conn.setControl({ [key]: on });
+    this.state[key] = on;
+  }
+
+  _learnLock(props) {
+    const ctx = this.accessory.context;
+    const fromModel = this._prop('child_lock');
+    const k = fromModel ? (props[fromModel] !== undefined ? fromModel : null) : LOCK_KEYS.find((x) => props[x] !== undefined);
+    if (!k || ctx.lockKey === k) return;
+    ctx.lockKey = k;
+    this.log.info(`Child lock found on property ${k}`);
+    this.platform.updateAccessory(this.accessory);
+    this._setupLock();
   }
 
   _lightKey() {
@@ -632,6 +701,7 @@ class PurifierAccessory {
       }
       Object.assign(this.state, props);
       this._learnLight(props);
+      this._learnLock(props);
     } else {
       return;
     }
@@ -719,6 +789,7 @@ class PurifierAccessory {
       this.sleepPurifier.updateCharacteristic(Characteristic.Active, this._isSleep() ? 1 : 0);
       this.sleepPurifier.updateCharacteristic(Characteristic.CurrentAirPurifierState, this._isSleep() ? 2 : 0);
     }
+    if (this.lockReady) this.purifier.updateCharacteristic(Characteristic.LockPhysicalControls, this._lockState());
     if (this.light && this._lightRaw() !== null) {
       this.light.updateCharacteristic(Characteristic.On, this._lightOn());
       if (this._lightOn()) this.light.updateCharacteristic(Characteristic.Brightness, this._lightBrightness());

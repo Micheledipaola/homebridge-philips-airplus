@@ -116,3 +116,40 @@ test('Homebridge 2.x semantics: a new accessory reaches the bridge (no early upd
   assert.equal(bridged.length, 1, 'accessory must be on the bridge');
   assert.equal(hbCache.length, 1);
 });
+
+test('local purifiers work without a Philips login and are not pruned', async () => {
+  const api = fakeApi();
+  const p = new PhilipsAirPlusPlatform(log, { devices: [{ host: '192.168.1.50', name: 'Office' }] }, api);
+  assert.equal(p.account, undefined);
+  const { PurifierAccessory } = require('../src/accessory');
+  const origStart = PurifierAccessory.prototype.start;
+  PurifierAccessory.prototype.start = function () {};
+  try {
+    await p.discover();
+  } finally {
+    PurifierAccessory.prototype.start = origStart;
+  }
+  assert.equal(api.registered.length, 1);
+  const acc = api.registered[0];
+  assert.equal(acc.displayName, 'Office');
+  assert.equal(acc.context.host, '192.168.1.50');
+  assert.equal(acc.context.model, 'AC4236');
+  assert.equal(api.unregistered.length, 0);
+  for (const h of p.handlers.values()) h.stop();
+});
+
+test('cloud and local purifiers side by side', async () => {
+  const api = fakeApi();
+  const p = new PhilipsAirPlusPlatform(log, { refreshToken: 'x', devices: [{ host: '10.0.0.9', name: 'Office' }] }, api);
+  p.account.listDevices = async () => [{ uuid: 'abc', name: 'Camera', model: 'AC0651/10' }];
+  const { PurifierAccessory } = require('../src/accessory');
+  const origStart = PurifierAccessory.prototype.start;
+  PurifierAccessory.prototype.start = function () {};
+  try {
+    await p.discover();
+  } finally {
+    PurifierAccessory.prototype.start = origStart;
+  }
+  assert.deepEqual(api.registered.map((a) => a.displayName).sort(), ['Camera', 'Office']);
+  for (const h of p.handlers.values()) h.stop();
+});

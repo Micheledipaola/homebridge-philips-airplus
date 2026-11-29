@@ -3,7 +3,7 @@
   "pluginType": "platform",
   "singular": true,
   "customUi": true,
-  "headerDisplay": "Philips Air+ purifiers through the Philips cloud (same protocol as the Air+ app and Google Home). Log in with the email of your Philips account; a verification code will be sent there.",
+  "headerDisplay": "Philips purifiers through the Philips Air+ cloud (same protocol as the Air+ app), or on the local network for models that are not in the cloud (AC4236). Log in with the email of your Philips account; a verification code will be sent there.",
   "schema": {
     "type": "object",
     "properties": {
@@ -15,7 +15,7 @@
       "email": {
         "title": "Philips account email",
         "type": "string",
-        "description": "For reference only — log in from the panel above."
+        "description": "For reference only \u2014 log in from the panel above."
       },
       "refreshToken": {
         "title": "Refresh token",
@@ -33,14 +33,20 @@
       },
       "devices": {
         "title": "Devices",
-        "description": "Leave empty to add every purifier in the account. Add entries to pick devices or rename them.",
+        "description": "Leave empty to add every purifier in the account. Add entries to pick or rename cloud devices, or to add a purifier that is not in the cloud (e.g. AC4236) by its IP address.",
         "type": "array",
         "items": {
           "type": "object",
           "properties": {
             "uuid": {
-              "title": "Device UUID",
-              "type": "string"
+              "title": "Device UUID (cloud)",
+              "type": "string",
+              "description": "For Air+ cloud purifiers. Leave empty for a local purifier."
+            },
+            "host": {
+              "title": "IP address (local)",
+              "type": "string",
+              "description": "For purifiers controlled on the local network over CoAP (e.g. AC4236). Give the purifier a fixed IP address in your router."
             },
             "name": {
               "title": "Name in HomeKit",
@@ -49,12 +55,9 @@
             "model": {
               "title": "Model (optional)",
               "type": "string",
-              "description": "e.g. AC0651/10. Normally detected automatically."
+              "description": "e.g. AC0651/10 (cloud) or AC4236 (local). Cloud models are detected automatically; local devices default to AC4236."
             }
-          },
-          "required": [
-            "uuid"
-          ]
+          }
         }
       },
       "airQualitySensor": {
@@ -66,7 +69,7 @@
         "title": "Show allergen sensor",
         "type": "boolean",
         "default": true,
-        "description": "HomeKit has no allergen reading: the Philips allergen index (1–12) is shown as a second air quality sensor, 'Allergens'. Only on models that report it."
+        "description": "HomeKit has no allergen reading: the Philips allergen index (1\u201312) is shown as a second air quality sensor, 'Allergens'. Only on models that report it."
       },
       "filterSensors": {
         "title": "Show filter and pre-filter status",
@@ -122,6 +125,12 @@
         "placeholder": "D03105",
         "description": "Only if the light does not appear: the property key that holds the light setting, as shown in the log line 'Status properties reported by the device'."
       },
+      "childLock": {
+        "title": "Show child lock",
+        "type": "boolean",
+        "default": true,
+        "description": "Adds the Lock Physical Controls switch in the purifier's settings in the Home app, when the purifier reports a child lock."
+      },
       "filterChangeThreshold": {
         "title": "Filter change alert below (%)",
         "type": "integer",
@@ -175,6 +184,7 @@
       "expanded": false,
       "items": [
         "devices[].uuid",
+        "devices[].host",
         "devices[].name",
         "devices[].model"
       ]
@@ -194,6 +204,7 @@
         "linkComponents",
         "displayLight",
         "displayLightProperty",
+        "childLock",
         "filterChangeThreshold",
         "pollInterval",
         "logDeviceData",

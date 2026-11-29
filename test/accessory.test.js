@@ -456,3 +456,25 @@ test('filter alerts are off by default', async (t) => {
   t.after(() => dev.stop());
   assert.equal(acc.getService(Service.ContactSensor), undefined);
 });
+
+test('child lock appears once the device reports D03103 and is controllable', async (t) => {
+  const { dev, acc, client } = await setup('AC0651/10');
+  t.after(() => dev.stop());
+  const p = acc.getService(Service.AirPurifier);
+  assert.equal(p.testCharacteristic(Characteristic.LockPhysicalControls), false);
+  client().deliver(status({ D0310D: 1, D0310C: 0, D03103: 0 }));
+  assert.equal(p.getCharacteristic(Characteristic.LockPhysicalControls).value, 0);
+  assert.equal(acc.context.lockKey, 'D03103');
+  await p.getCharacteristic(Characteristic.LockPhysicalControls).handleSetRequest(1);
+  const sent = client().published.filter((x) => x.payload.cn === 'setPort').at(-1);
+  assert.deepEqual(sent.payload.data, { portName: 'Control', properties: { D03103: 1 } });
+  client().deliver(status({ D03103: 1 }));
+  assert.equal(p.getCharacteristic(Characteristic.LockPhysicalControls).value, 1);
+});
+
+test('childLock: false keeps the lock hidden', async (t) => {
+  const { dev, acc, client } = await setup('AC0651/10', { childLock: false });
+  t.after(() => dev.stop());
+  client().deliver(status({ D0310D: 1, D03103: 0 }));
+  assert.equal(acc.getService(Service.AirPurifier).testCharacteristic(Characteristic.LockPhysicalControls), false);
+});

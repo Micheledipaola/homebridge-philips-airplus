@@ -13,6 +13,8 @@
 
 Homebridge plugin for **Philips Air+** air purifiers (AC0650, AC0651, AC1715, PureProtect 3200i and others in the same family). It brings them into Apple Home through the Philips/Versuni **cloud**, with the same MQTT protocol used by the official Air+ app and Google Home. No local connection, IP address or port forwarding is needed.
 
+Purifiers that are not on that cloud, such as the **AC4236** (Series 4000i), can be added by IP address and are then controlled on the local network (encrypted CoAP, the protocol of [aioairctrl](https://github.com/kongo09/aioairctrl)). See [Local purifiers](#local-purifiers-ac4236).
+
 ## A Homebridge port of a Home Assistant integration
 
 This repository is a fork of [NikGro/philips-air-plus-homeassistant](https://github.com/NikGro/philips-air-plus-homeassistant), a Home Assistant integration that is itself based on [ShorMeneses/philips-airplus-homeassistant](https://github.com/ShorMeneses/philips-airplus-homeassistant). The fork ports that integration to Homebridge:
@@ -31,6 +33,7 @@ One accessory per purifier with:
 - **Air Quality Sensor** — PM2.5 (µg/m³) and a HomeKit air-quality level derived from it.
 - **Allergens** — on models that report the Philips allergen index (1–12): a second air quality sensor whose level follows the index (1 Excellent, 2–3 Good, 4–6 Fair, 7–9 Inferior, 10–12 Poor). HomeKit has no allergen or pollen reading of its own.
 - **Filter Maintenance** — main filter and pre-filter (cleaning), with life level, change alert (below 10% by default) and reset from the Home app. The reset writes the same value the official app does.
+- **Child lock** — "Lock Physical Controls" in the purifier's settings in the Home app, on purifiers that report a child lock (property `D03103` on the cloud, `cl` locally). It appears after the purifier first reports it.
 
 State changes arrive in real time over MQTT; a status poll runs every 120 s as a safety net.
 
@@ -87,7 +90,7 @@ The refresh token rotates on every use; the plugin keeps the current one in `<ho
 
 | Key | Default | Meaning |
 |---|---|---|
-| `devices` | all | `[{ "uuid": "…", "name": "…", "model": "AC0651/10" }]` — pick/rename devices; `model` is only needed if auto-detection fails |
+| `devices` | all | `[{ "uuid": "…", "name": "…", "model": "AC0651/10" }]` — pick/rename cloud devices; `model` is only needed if auto-detection fails. `[{ "host": "192.168.1.50", "name": "…", "model": "AC4236" }]` adds a local purifier |
 | `airQualitySensor` | `true` | Show the PM2.5 sensor |
 | `allergenSensor` | `true` | Show the allergen index as a second air quality sensor (models that report it) |
 | `filterSensors` | `true` | Show filter and pre-filter status |
@@ -96,15 +99,33 @@ The refresh token rotates on every use; the plugin keeps the current one in `<ho
 | `sleepSwitchStyle` | `switch` | `purifier` shows the Sleep control as a second air purifier (purifier icon in Home) that only turns Sleep on/off |
 | `linkComponents` | `false` | Link Sleep, air quality and filters to the purifier. Off: each gets its own labelled tile in the purifier's combined view. On: Home shows them as controls inside the purifier, without labels |
 | `displayLight` | `true` | Show the display light |
+| `childLock` | `true` | Show the child lock in the purifier's settings (purifiers that report one) |
 | `displayLightProperty` | — | Property key of the display light, if it is not detected (see the `Status properties reported by the device` log line) |
 | `logDeviceData` | `false` | Diagnostics: at startup, log every port and the cloud shadow the purifier publishes |
 | `homekitIdentity` | — | Change to any new value to give the purifier a new HomeKit identity (use only if the Home app refuses to move or rename it; reassign the room afterwards) |
 | `filterChangeThreshold` | `10` | Filter life (%) at or below which HomeKit shows "replace filter" |
 | `pollInterval` | `120` | Seconds between safety-net status polls |
 
+## Local purifiers (AC4236)
+
+Some purifiers that appear in the Air+ app are not on the cloud this plugin uses, so they are not found after login. The AC2xxx/AC3xxx/AC4xxx generation can instead be controlled on the local network.
+
+1. In your router, give the purifier a fixed IP address (DHCP reservation). The plugin finds it only by address.
+2. In the plugin settings → **Devices** → **Add**, fill in **IP address (local)** with that address, a **Name**, and **Model** `AC4236`. Leave **Device UUID** empty. Save.
+3. Restart Homebridge. The log shows `Connected locally to <address>` and one line `Local status reported by the device: {…}`.
+
+Homebridge must be on the same network as the purifier (UDP port 5683). A Philips login is not needed for local purifiers; cloud and local purifiers can be used together.
+
+| Model | Modes | Notes |
+|---|---|---|
+| AC4236 | Auto, Sleep, Speed 1, Speed 2, Turbo | Mapping from [kongo09/philips-airpurifier-coap](https://github.com/kongo09/philips-airpurifier-coap); **not yet tested on a real AC4236 with this plugin** — reports welcome. "Sleep allergy" and the other automatic modes chosen on the purifier show as Sleep and Auto |
+| other CoAP models | — | Power, PM2.5, allergen index, filters, display and child lock; no fan speeds. Open an issue with the `Local status reported by the device` log line to get the speeds added |
+
+Filter reset is not available for local purifiers: reset the counter on the purifier itself.
+
 ## Purifier not found?
 
-Philips runs two clouds. This plugin uses the older one (DaConnect: AC0650, AC0651, AC1715…). Some purifiers that appear in the Air+ app live on the newer "Air+ cloud" instead and are not found. To help add support for yours, run this read-only check from a terminal on the Homebridge machine (Homebridge UI → ⋮ → Terminal) and paste the output into an issue:
+Philips runs two clouds. This plugin uses the older one (DaConnect: AC0650, AC0651, AC1715…). Some purifiers that appear in the Air+ app live on the newer "Air+ cloud" instead and are not found: try adding them as [local purifiers](#local-purifiers-ac4236). To help add cloud support for yours, run this read-only check from a terminal on the Homebridge machine (Homebridge UI → ⋮ → Terminal) and paste the output into an issue:
 
 ```bash
 cd /var/lib/homebridge
@@ -144,7 +165,7 @@ Each client uses its own MQTT client id (`…_hb` for Homebridge, `…_ha` for H
 - The AC0651/10 does not expose its display brightness through the cloud (the Philips app has no control for it either; the display turns off by itself in Sleep), so no Display control appears for it.
 - Models not in `models.yaml` still get on/off, PM2.5 and filters, and a warning in the log; modes need a `models.yaml` entry.
 - The AC3221 (PureProtect 3200i) mapping is unverified (see below), and so is its speed order in HomeKit.
-- `npm test` runs the plugin tests (protocol, HomeKit mapping, login flow with a mocked cloud).
+- `npm test` runs the plugin tests (protocol, HomeKit mapping, login flow with a mocked cloud, local CoAP against a simulated purifier).
 
 ## Models
 
@@ -169,6 +190,8 @@ The protocol work comes from the Home Assistant integration this plugin is porte
 - @renaudallard — the email OTP authentication flow is adapted from the [Philips HomeID integration](https://github.com/renaudallard/homeassistant_philips_homeid)
 - @rgpublic — AC1715/11 model configuration
 - @NikGro — PureProtect 3200i (AC3221) mapping and the email + code onboarding
+- @kongo09 and the [aioairctrl](https://github.com/kongo09/aioairctrl) / [philips-airpurifier-coap](https://github.com/kongo09/philips-airpurifier-coap) contributors — the local CoAP protocol and the AC4236 mapping
+- [MaddogWarner/homebridge-philips-air-purifier-complete](https://github.com/MaddogWarner/homebridge-philips-air-purifier-complete) — the Air+ cloud child lock key
 
 ## License
 
