@@ -2,6 +2,10 @@
 
 The Home Assistant integration in `custom_components/` is unchanged from upstream and keeps its own history.
 
+## 0.5.5 — 2026-11-29
+
+- New diagnostic command `philips-airplus-aircloud-probe`: lists the purifiers on Philips' newer "Air+ cloud" — the one used by models the plugin does not find, such as the AC4236 — and what each one reports. It only reads, never sends commands, and hides identifiers, serial numbers, addresses and tokens so the output can be shared in an issue. First step towards supporting those models. No change to the plugin itself.
+
 ## 0.5.4 — 2026-11-23
 
 - Diagnostics for accounts the Philips cloud refuses (HTTP 403 "explicit deny"): the login now logs the result of every step, including the fallback through the Philips HomeID app, and the startup warning explains how to run the login from a terminal to collect them. No change for working installations.

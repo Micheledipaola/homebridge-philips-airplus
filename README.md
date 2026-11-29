@@ -102,6 +102,17 @@ The refresh token rotates on every use; the plugin keeps the current one in `<ho
 | `filterChangeThreshold` | `10` | Filter life (%) at or below which HomeKit shows "replace filter" |
 | `pollInterval` | `120` | Seconds between safety-net status polls |
 
+## Purifier not found?
+
+Philips runs two clouds. This plugin uses the older one (DaConnect: AC0650, AC0651, AC1715…). Some purifiers that appear in the Air+ app live on the newer "Air+ cloud" instead and are not found. To help add support for yours, run this read-only check from a terminal on the Homebridge machine (Homebridge UI → ⋮ → Terminal) and paste the output into an issue:
+
+```bash
+cd /var/lib/homebridge
+npx philips-airplus-aircloud-probe you@example.com
+```
+
+It lists the purifiers on the Air+ cloud and what each one reports. It sends no commands and hides identifiers, serial numbers, addresses and tokens.
+
 ## Filter notifications
 
 The Home app shows "Replace filter" inside the purifier but never sends a notification for it. With **Filter alerts** turned on, the plugin adds a contact sensor per filter that Home *can* notify about:
