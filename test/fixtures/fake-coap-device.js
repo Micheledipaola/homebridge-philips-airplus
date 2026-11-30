@@ -39,7 +39,7 @@ class FakeCoapDevice {
 
   _reply(r, req, code, payload, options = []) {
     if (this.closed) return;
-    this.socket.send(encode({ type: TYPE.NON, code, mid: crypto.randomInt(0, 0xffff), token: req.token, options, payload: Buffer.from(payload) }), r.port, r.address);
+    this.socket.send(encode({ type: TYPE.NON, code, mid: crypto.randomInt(0, 0xffff), token: this.dropToken ? Buffer.alloc(0) : req.token, options, payload: Buffer.from(payload) }), r.port, r.address);
   }
 
   _statusPayload() {
@@ -71,12 +71,16 @@ class FakeCoapDevice {
       return this._reply(r, req, RESPONSE.CHANGED, this.key);
     }
     if (path === 'sys/dev/status') {
+      if (this.ignoreStatus) return;
       const block = req.options.find(([n]) => n === OPT.BLOCK2);
       if (block) {
         const v = block[1].length ? block[1].reduce((a, x) => a * 256 + x, 0) : 0;
         return this._sendStatus(r, req, v >> 4);
       }
-      if (req.options.some(([n]) => n === OPT.OBSERVE)) this.observers.push({ r, req });
+      if (req.options.some(([n]) => n === OPT.OBSERVE)) {
+        if (this.ignoreObserve) return;
+        this.observers.push({ r, req });
+      }
       return this._sendStatus(r, req);
     }
     if (path === 'sys/dev/control') {

@@ -2,6 +2,12 @@
 
 The Home Assistant integration in `custom_components/` is unchanged from upstream and keeps its own history.
 
+## 0.6.0-beta.1 — 2026-11-30
+
+- Local purifiers: if the purifier does not answer the observed status request, the plugin now tries a plain request and, if that works, polls the status every 15 s instead of waiting for pushed updates. A response that does not carry the request's token is still accepted when only one request is waiting.
+- Local purifiers: when the status gets no answer, the warning lists what the purifier did send back, and debug logging shows every CoAP message.
+- New read-only command `philips-airplus-coap-probe <IP>`: key exchange, plain and observed status request, and what the purifier answered to each.
+
 ## 0.6.0-beta.0 — 2026-11-29
 
 - New: **local purifiers**. Purifiers that are not on the Philips cloud used by the plugin, such as the AC4236 (Series 4000i), can be added by IP address in Devices (`"host": "192.168.1.50", "model": "AC4236"`) and are controlled on the local network over encrypted CoAP, the protocol of aioairctrl. AC4236: power, Auto, Sleep, Speed 1, Speed 2, Turbo, PM2.5, allergen index, filter and pre-filter, display brightness and child lock. Other CoAP models get everything except fan speeds. No Philips login is needed for local purifiers. Not yet tested on a real AC4236.

@@ -173,6 +173,13 @@ class CoapClient {
     this.observers = new Map(); // token hex -> callback(message)
     this.mid = crypto.randomInt(0, 0xffff);
     this.enc = new EncryptionContext();
+    this.trace = []; // last datagrams received, for diagnostics
+  }
+
+  /** Short description of the last datagrams received (type, code, token, size). */
+  traceSummary() {
+    if (!this.trace.length) return 'nothing received from the purifier';
+    return this.trace.map((t) => `${t.from} ${t.type} ${t.code} token=${t.token || '-'}${t.block ? ` block2=${t.block}` : ''}${t.observe !== undefined ? ` observe=${t.observe}` : ''} ${t.size}B${t.matched ? '' : ' (unmatched)'}`).join('; ');
   }
 
   open() {
@@ -214,8 +221,29 @@ class CoapClient {
     }
     // With an IP address configured, ignore datagrams from anyone else.
     if (rinfo && rinfo.address && /^\d+\.\d+\.\d+\.\d+$/.test(this.host) && rinfo.address !== this.host) return;
-    const key = m.token.toString('hex');
+    let key = m.token.toString('hex');
+    // Some firmware may not echo the token: a response nobody claims goes to the
+    // only request waiting, if there is exactly one.
+    if (m.code >= 0x40 && !this.pending.has(key) && !this.observers.has(key) && this.pending.size === 1) {
+      const only = [...this.pending.keys()][0];
+      this.log.debug(`CoAP response with token ${key || '(none)'} taken as the answer to ${only}`);
+      key = only;
+    }
     const known = this.pending.has(key) || this.observers.has(key);
+    const blk = option(m, OPT.BLOCK2);
+    const obsOpt = option(m, OPT.OBSERVE);
+    this.trace.push({
+      from: rinfo ? `${rinfo.address}:${rinfo.port}` : '?',
+      type: ['CON', 'NON', 'ACK', 'RST'][m.type],
+      code: `${m.code >> 5}.${String(m.code & 31).padStart(2, '0')}`,
+      token: m.token.toString('hex'),
+      block: blk ? bufUint(blk) : 0,
+      observe: obsOpt ? bufUint(obsOpt) : undefined,
+      size: m.payload.length,
+      matched: known,
+    });
+    if (this.trace.length > 8) this.trace.shift();
+    this.log.debug(`CoAP <- ${JSON.stringify(this.trace.at(-1))}`);
     // Confirmable notifications must be acknowledged, unknown ones rejected so
     // the device stops sending them.
     if (m.type === TYPE.CON) this._send({ type: known ? TYPE.ACK : TYPE.RST, code: CODE.EMPTY, mid: m.mid });
@@ -236,7 +264,7 @@ class CoapClient {
   }
 
   /** One request, one response. Observe requests stay registered for notifications. */
-  _request({ code, path, payload, observe, block2, onNotify }) {
+  _request({ code, path, payload, observe, block2, onNotify, timeoutMs = REQUEST_TIMEOUT_MS }) {
     this.open();
     const token = this._token();
     const key = token.toString('hex');
@@ -244,13 +272,14 @@ class CoapClient {
     if (observe !== undefined) options.push([OPT.OBSERVE, uintBuf(observe)]);
     if (block2 !== undefined) options.push([OPT.BLOCK2, uintBuf(block2)]);
     this.mid = (this.mid + 1) & 0xffff;
+    this.log.debug(`CoAP -> ${code === CODE.GET ? 'GET' : 'POST'} ${path} token=${key}${observe !== undefined ? ' observe' : ''}${block2 !== undefined ? ` block2=${block2}` : ''}`);
     const msg = { type: TYPE.NON, code, mid: this.mid, token, options, payload: payload ? Buffer.from(payload) : null };
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(key);
         this.observers.delete(key);
-        reject(new Error(`no CoAP response from ${this.host}:${this.port}${path} within ${REQUEST_TIMEOUT_MS / 1000}s`));
-      }, REQUEST_TIMEOUT_MS);
+        reject(new Error(`no CoAP response from ${this.host}:${this.port}${path} within ${timeoutMs / 1000}s`));
+      }, timeoutMs);
       this.pending.set(key, { resolve, reject, timer });
       if (onNotify) this.observers.set(key, onNotify);
       this._send(msg);
@@ -287,8 +316,8 @@ class CoapClient {
     return (obj && obj.state && obj.state.reported) || {};
   }
 
-  async getStatus() {
-    const { m } = await this._request({ code: CODE.GET, path: STATUS_PATH });
+  async getStatus(timeoutMs) {
+    const { m } = await this._request({ code: CODE.GET, path: STATUS_PATH, timeoutMs });
     return this._decodeStatus(await this._complete(m, STATUS_PATH));
   }
 
@@ -381,6 +410,7 @@ class CoapConnection extends EventEmitter {
   stop() {
     this.stopped = true;
     clearTimeout(this.timer);
+    clearInterval(this.pollTimer);
     this.connected = false;
     this.connecting = false;
     this.client.close();
@@ -399,14 +429,29 @@ class CoapConnection extends EventEmitter {
     this.connected = false;
     try {
       this.client.close();
+      this.synced = false;
       await this.client.sync();
-      const status = await this.client.observeStatus(
-        (s) => {
-          this.lastNotifyAt = Date.now();
-          this._onStatus(s);
-        },
-        (e) => this.log.debug(`CoAP notification ignored: ${e.message}`),
-      );
+      this.synced = true;
+      let status;
+      if (this.noObserve) {
+        status = await this.client.getStatus(8000);
+      } else {
+        try {
+          status = await this.client.observeStatus(
+            (s) => {
+              this.lastNotifyAt = Date.now();
+              this._onStatus(s);
+            },
+            (e) => this.log.debug(`CoAP notification ignored: ${e.message}`),
+          );
+        } catch (e) {
+          // Without an answer to the observed request, try a plain one (longer wait).
+          this.log.debug(`Observed status request failed (${e.message}); trying a plain request. Received: ${this.client.traceSummary()}`);
+          status = await this.client.getStatus(8000);
+          this.noObserve = true;
+          this.log.info('The purifier answers plain status requests but not observed ones: using status polls every 15 s');
+        }
+      }
       if (this.stopped) return;
       this.connected = true;
       this.connecting = false;
@@ -421,6 +466,8 @@ class CoapConnection extends EventEmitter {
       this.attempt = 0;
       this.emit('connected');
       this._onStatus(status);
+      clearInterval(this.pollTimer);
+      if (this.noObserve) this.pollTimer = setInterval(() => this._poll(), 15000);
     } catch (e) {
       this.connecting = false;
       if (this.stopped) return;
@@ -428,7 +475,9 @@ class CoapConnection extends EventEmitter {
       const delay = Math.min(5000 * 2 ** (this.attempt - 1), 300000);
       const msg = `No answer from the purifier at ${this.host} (${e.message}); retrying in ${Math.round(delay / 1000)} s`;
       if (this._warnedOffline) this.log.debug(msg);
-      else this.log.warn(`${msg}. Check the IP address and that Homebridge is on the same network as the purifier.`);
+      else if (this.synced) {
+        this.log.warn(`${msg}. The purifier answered the key exchange but not the status request. Received: ${this.client.traceSummary()}. Please report this line in the plugin's GitHub issues.`);
+      } else this.log.warn(`${msg}. Check the IP address and that Homebridge is on the same network as the purifier.`);
       this._warnedOffline = true;
       this.timer = setTimeout(() => this._connect(), delay);
     }
@@ -452,7 +501,9 @@ class CoapConnection extends EventEmitter {
     if (!this.connected) return false;
     try {
       // Observations can silently expire on the device: renew if quiet.
-      if (Date.now() - this.lastNotifyAt > 5 * 60 * 1000) {
+      if (this.noObserve) {
+        this._onStatus(await this.client.getStatus(8000));
+      } else if (Date.now() - this.lastNotifyAt > 5 * 60 * 1000) {
         const s = await this.client.observeStatus((x) => {
           this.lastNotifyAt = Date.now();
           this._onStatus(x);

@@ -124,6 +124,12 @@ Homebridge must be on the same network as the purifier (UDP port 5683). A Philip
 
 Filter reset is not available for local purifiers: reset the counter on the purifier itself.
 
+If the log shows `No answer from the purifier`, run this read-only check from a terminal on the Homebridge machine (Homebridge UI → ⋮ → Terminal) and paste the output into an issue. It sends no commands:
+
+```bash
+npx -y -p homebridge-philips-airplus-cloud@beta philips-airplus-coap-probe 192.168.1.50
+```
+
 ## Purifier not found?
 
 Philips runs two clouds. This plugin uses the older one (DaConnect: AC0650, AC0651, AC1715…). Some purifiers that appear in the Air+ app live on the newer "Air+ cloud" instead and are not found: try adding them as [local purifiers](#local-purifiers-ac4236). To help add cloud support for yours, run this read-only check from a terminal on the Homebridge machine (Homebridge UI → ⋮ → Terminal) and paste the output into an issue:

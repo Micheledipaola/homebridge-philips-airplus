@@ -177,3 +177,48 @@ test('without sleepDisplayOff the display is left alone', async (t) => {
   assert.equal(device.state.aqil, 75);
   assert.ok(device.controls.every((c) => c.aqil === undefined));
 });
+
+test('a purifier that ignores observed requests is polled with plain ones', async (t) => {
+  const device = new FakeCoapDevice({ pm25: 21 });
+  device.ignoreObserve = true;
+  const port = await device.listen();
+  const infos = [];
+  const platform = fakePlatform({});
+  platform.log = { ...platform.log, info: (m) => infos.push(m) };
+  const acc = newAccessory('Bedroom', 'local-127.0.0.1');
+  const dev = new PurifierAccessory(platform, acc, { local: { host: '127.0.0.1', port } });
+  t.after(() => (dev.stop(), device.close()));
+  dev.conn.start();
+  await waitFor(() => dev.state.pm25 === 21, 'status through a plain request', 8000); // observed request times out after 4 s
+  assert.ok(infos.some((m) => /plain status requests/.test(m)));
+  await acc.getService(Service.AirPurifier).getCharacteristic(Characteristic.Active).handleSetRequest(0);
+  await waitFor(() => device.state.pwr === '0' && dev.state.pwr === 0, 'power off confirmed by a poll');
+});
+
+test('responses without the request token are still matched', async (t) => {
+  const device = new FakeCoapDevice({ pm25: 9 });
+  device.dropToken = true;
+  device.ignoreObserve = true;
+  const port = await device.listen();
+  const acc = newAccessory('Bedroom', 'local-127.0.0.1');
+  const dev = new PurifierAccessory(fakePlatform({}), acc, { local: { host: '127.0.0.1', port } });
+  t.after(() => (dev.stop(), device.close()));
+  dev.conn.start();
+  await waitFor(() => dev.state.pm25 === 9, 'status', 8000);
+});
+
+test('the warning names what the purifier sent when the status gets no answer', async (t) => {
+  const device = new FakeCoapDevice();
+  device.ignoreObserve = true;
+  device.ignoreStatus = true;
+  const port = await device.listen();
+  const warnings = [];
+  const platform = fakePlatform({});
+  platform.log = { ...platform.log, warn: (m) => warnings.push(m) };
+  const acc = newAccessory('Bedroom', 'local-127.0.0.1');
+  const dev = new PurifierAccessory(platform, acc, { local: { host: '127.0.0.1', port } });
+  t.after(() => (dev.stop(), device.close()));
+  dev.conn.start();
+  await waitFor(() => warnings.length === 1, 'warning', 15000);
+  assert.match(warnings[0], /answered the key exchange but not the status request\. Received: 127\.0\.0\.1:\d+ NON 2\.04/);
+});
