@@ -2,6 +2,11 @@
 
 The Home Assistant integration in `custom_components/` is unchanged from upstream and keeps its own history.
 
+## 0.6.0-beta.2 — 2026-12-01
+
+- Local purifiers: when the status gets no answer, the plugin now also asks for it in smaller pieces (CoAP Block2, 1024, 512 and 256 bytes) and keeps the first way that works. The encrypted status of the AC4236 is larger than one network packet; if the network drops the fragments, small replies such as the key exchange still arrive but the status does not.
+- `philips-airplus-coap-probe` also tries the block sizes and shows which ones work.
+
 ## 0.6.0-beta.1 — 2026-11-30
 
 - Local purifiers: if the purifier does not answer the observed status request, the plugin now tries a plain request and, if that works, polls the status every 15 s instead of waiting for pushed updates. A response that does not carry the request's token is still accepted when only one request is waiting.

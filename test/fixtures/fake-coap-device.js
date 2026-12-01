@@ -46,18 +46,22 @@ class FakeCoapDevice {
     return encryptWith('B0000001', JSON.stringify({ state: { reported: this.state } }));
   }
 
-  _sendStatus(r, req, num = 0, extra = []) {
+  _sendStatus(r, req, num = 0, extra = [], szx = this.blockSize) {
     const full = Buffer.from(this._statusPayload());
-    if (!this.blockSize) return this._reply(r, req, RESPONSE.CONTENT, full, extra);
-    const size = 2 ** (this.blockSize + 4);
+    if (!szx) {
+      // dropLarge: datagrams above this size are lost, like IP fragments on some networks
+      if (this.dropLarge && full.length > this.dropLarge) return undefined;
+      return this._reply(r, req, RESPONSE.CONTENT, full, extra);
+    }
+    const size = 2 ** (szx + 4);
     const chunk = full.subarray(num * size, (num + 1) * size);
     const more = (num + 1) * size < full.length ? 1 : 0;
-    const v = (num << 4) | (more << 3) | this.blockSize;
+    const v = (num << 4) | (more << 3) | szx;
     return this._reply(r, req, RESPONSE.CONTENT, chunk, [...extra, [OPT.BLOCK2, Buffer.from(v > 255 ? [v >> 8, v & 255] : [v])]]);
   }
 
   notify() {
-    for (const o of this.observers) this._sendStatus(o.r, o.req, 0, [[OPT.OBSERVE, Buffer.from([1])]]);
+    for (const o of this.observers) this._sendStatus(o.r, o.req, 0, [[OPT.OBSERVE, Buffer.from([1])]], o.szx);
   }
 
   _on(buf, r) {
@@ -73,15 +77,14 @@ class FakeCoapDevice {
     if (path === 'sys/dev/status') {
       if (this.ignoreStatus) return;
       const block = req.options.find(([n]) => n === OPT.BLOCK2);
-      if (block) {
-        const v = block[1].length ? block[1].reduce((a, x) => a * 256 + x, 0) : 0;
-        return this._sendStatus(r, req, v >> 4);
-      }
+      const v = block && block[1].length ? block[1].reduce((a, x) => a * 256 + x, 0) : 0;
+      // block size: the device's own choice, else the one the client asked for
+      const szx = this.blockSize || (block && this.honorBlock ? v & 7 : 0);
       if (req.options.some(([n]) => n === OPT.OBSERVE)) {
-        if (this.ignoreObserve) return;
-        this.observers.push({ r, req });
+        if (this.ignoreObserve) return undefined;
+        this.observers.push({ r, req, szx });
       }
-      return this._sendStatus(r, req);
+      return this._sendStatus(r, req, block ? v >> 4 : 0, [], szx);
     }
     if (path === 'sys/dev/control') {
       const text = req.payload.toString();

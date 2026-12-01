@@ -316,8 +316,13 @@ class CoapClient {
     return (obj && obj.state && obj.state.reported) || {};
   }
 
-  async getStatus(timeoutMs) {
-    const { m } = await this._request({ code: CODE.GET, path: STATUS_PATH, timeoutMs });
+  /**
+   * @param {number} [timeoutMs]
+   * @param {number} [szx] ask for the answer in blocks of 2^(szx+4) bytes (Block2),
+   *   so a large status is not split by IP fragmentation, which some networks drop
+   */
+  async getStatus(timeoutMs, szx) {
+    const { m } = await this._request({ code: CODE.GET, path: STATUS_PATH, timeoutMs, block2: szx });
     return this._decodeStatus(await this._complete(m, STATUS_PATH));
   }
 
@@ -325,7 +330,7 @@ class CoapClient {
    * Start an observation of the status. Returns the first status; later
    * changes are passed to onStatus. Calling it again replaces the observation.
    */
-  async observeStatus(onStatus, onError) {
+  async observeStatus(onStatus, onError, szx, timeoutMs) {
     if (this.observeKey) this.observers.delete(this.observeKey);
     const notify = async (msg) => {
       try {
@@ -334,7 +339,7 @@ class CoapClient {
         if (onError) onError(e);
       }
     };
-    const { m, key } = await this._request({ code: CODE.GET, path: STATUS_PATH, observe: 0, onNotify: notify });
+    const { m, key } = await this._request({ code: CODE.GET, path: STATUS_PATH, observe: 0, onNotify: notify, block2: szx, timeoutMs });
     this.observeKey = key;
     return this._decodeStatus(await this._complete(m, STATUS_PATH));
   }
@@ -377,11 +382,12 @@ class CoapClient {
  * profile into the property names the accessory reads.
  */
 class CoapConnection extends EventEmitter {
-  constructor({ host, port, model, log, createSocket }) {
+  constructor({ host, port, model, log, createSocket, statusTimeoutMs = 5000 }) {
     super();
     this.host = String(host).trim();
     this.log = log;
     this.profile = coapProfile(model);
+    this.statusTimeoutMs = statusTimeoutMs;
     this.client = new CoapClient({ host: this.host, port: port || 5683, log, createSocket });
     this.connected = false;
     this.connecting = false;
@@ -432,26 +438,7 @@ class CoapConnection extends EventEmitter {
       this.synced = false;
       await this.client.sync();
       this.synced = true;
-      let status;
-      if (this.noObserve) {
-        status = await this.client.getStatus(8000);
-      } else {
-        try {
-          status = await this.client.observeStatus(
-            (s) => {
-              this.lastNotifyAt = Date.now();
-              this._onStatus(s);
-            },
-            (e) => this.log.debug(`CoAP notification ignored: ${e.message}`),
-          );
-        } catch (e) {
-          // Without an answer to the observed request, try a plain one (longer wait).
-          this.log.debug(`Observed status request failed (${e.message}); trying a plain request. Received: ${this.client.traceSummary()}`);
-          status = await this.client.getStatus(8000);
-          this.noObserve = true;
-          this.log.info('The purifier answers plain status requests but not observed ones: using status polls every 15 s');
-        }
-      }
+      const status = await this._firstStatus();
       if (this.stopped) return;
       this.connected = true;
       this.connecting = false;
@@ -483,6 +470,61 @@ class CoapConnection extends EventEmitter {
     }
   }
 
+  /**
+   * Status request variants, tried in order until one gets an answer; the one
+   * that works is kept. Smaller blocks avoid IP fragmentation of the large
+   * encrypted status, which some networks drop.
+   */
+  static get STATUS_METHODS() {
+    return [
+      { observe: true },
+      { observe: false },
+      { observe: true, szx: 6 }, // 1024-byte blocks
+      { observe: false, szx: 6 },
+      { observe: false, szx: 5 }, // 512-byte blocks
+      { observe: false, szx: 4 }, // 256-byte blocks
+    ];
+  }
+
+  _readStatus(method, timeoutMs = this.statusTimeoutMs) {
+    if (!method.observe) return this.client.getStatus(timeoutMs, method.szx);
+    return this.client.observeStatus(
+      (s) => {
+        this.lastNotifyAt = Date.now();
+        this._onStatus(s);
+      },
+      (e) => this.log.debug(`CoAP notification ignored: ${e.message}`),
+      method.szx,
+      timeoutMs,
+    );
+  }
+
+  async _firstStatus() {
+    const methods = this.statusMethod ? [this.statusMethod] : CoapConnection.STATUS_METHODS;
+    let last;
+    for (const method of methods) {
+      try {
+        const status = await this._readStatus(method);
+        if (method !== this.statusMethod) {
+          this.statusMethod = method;
+          if (method !== methods[0] || method.szx) {
+            this.log.info(`The purifier answers ${method.observe ? 'observed' : 'plain'} status requests${method.szx ? ` in ${2 ** (method.szx + 4)}-byte blocks` : ''}${method.observe ? '' : ': reading the status every 15 s'}`);
+          }
+        }
+        return status;
+      } catch (e) {
+        last = e;
+        this.log.debug(`Status request ${JSON.stringify(method)} failed (${e.message}). Received: ${this.client.traceSummary()}`);
+      }
+    }
+    if (this.statusMethod) this.statusMethod = null; // stopped working: try them all next time
+    throw last;
+  }
+
+  get noObserve() {
+    return !!this.statusMethod && !this.statusMethod.observe;
+  }
+
   _onStatus(reported) {
     if (!reported || typeof reported !== 'object') return;
     this.lastMessageAt = Date.now();
@@ -500,18 +542,16 @@ class CoapConnection extends EventEmitter {
   async _poll() {
     if (!this.connected) return false;
     try {
-      // Observations can silently expire on the device: renew if quiet.
+      const m = this.statusMethod || { observe: false };
       if (this.noObserve) {
-        this._onStatus(await this.client.getStatus(8000));
+        this._onStatus(await this._readStatus(m));
       } else if (Date.now() - this.lastNotifyAt > 5 * 60 * 1000) {
-        const s = await this.client.observeStatus((x) => {
-          this.lastNotifyAt = Date.now();
-          this._onStatus(x);
-        });
+        // Observations can silently expire on the device: renew if quiet.
+        const s = await this._readStatus(m);
         this.lastNotifyAt = Date.now();
         this._onStatus(s);
       } else {
-        this._onStatus(await this.client.getStatus());
+        this._onStatus(await this._readStatus({ observe: false, szx: m.szx }));
       }
       this.failures = 0;
       return true;

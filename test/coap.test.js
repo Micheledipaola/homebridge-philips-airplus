@@ -216,9 +216,28 @@ test('the warning names what the purifier sent when the status gets no answer', 
   const platform = fakePlatform({});
   platform.log = { ...platform.log, warn: (m) => warnings.push(m) };
   const acc = newAccessory('Bedroom', 'local-127.0.0.1');
-  const dev = new PurifierAccessory(platform, acc, { local: { host: '127.0.0.1', port } });
+  const dev = new PurifierAccessory(platform, acc, { local: { host: '127.0.0.1', port, statusTimeoutMs: 300 } });
   t.after(() => (dev.stop(), device.close()));
   dev.conn.start();
-  await waitFor(() => warnings.length === 1, 'warning', 15000);
+  await waitFor(() => warnings.length === 1, 'warning');
   assert.match(warnings[0], /answered the key exchange but not the status request\. Received: 127\.0\.0\.1:\d+ NON 2\.04/);
+});
+
+test('a status lost to IP fragmentation is read in smaller Block2 blocks', async (t) => {
+  const device = new FakeCoapDevice({ pm25: 14 });
+  device.dropLarge = 300; // whole status (about 450 bytes) never arrives
+  device.honorBlock = true;
+  const port = await device.listen();
+  const infos = [];
+  const platform = fakePlatform({});
+  platform.log = { ...platform.log, info: (m) => infos.push(m) };
+  const acc = newAccessory('Bedroom', 'local-127.0.0.1');
+  const dev = new PurifierAccessory(platform, acc, { local: { host: '127.0.0.1', port, statusTimeoutMs: 300 } });
+  t.after(() => (dev.stop(), device.close()));
+  dev.conn.start();
+  // observed and plain requests time out before the block-wise one
+  await waitFor(() => dev.state.pm25 === 14, 'status in blocks');
+  assert.ok(infos.some((m) => /observed status requests in 1024-byte blocks/.test(m)), infos.join('\n'));
+  await acc.getService(Service.AirPurifier).getCharacteristic(Characteristic.Active).handleSetRequest(0);
+  await waitFor(() => dev.state.pwr === 0, 'power off pushed through the block-wise observation');
 });
