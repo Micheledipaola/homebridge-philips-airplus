@@ -23,6 +23,7 @@ class FakeCoapDevice {
     this.refuse = 0; // refuse this many control requests
     this.blockSize = 0; // >0: split status into Block2 blocks of 2^(4+szx)
     this.observers = [];
+    this.cancels = 0;
     this.silent = false;
     this.socket = dgram.createSocket('udp4');
     this.socket.on('message', (b, r) => this._on(b, r));
@@ -74,8 +75,23 @@ class FakeCoapDevice {
       this.key = ((parseInt(this.key, 16) + 0x100) >>> 0).toString(16).toUpperCase();
       return this._reply(r, req, RESPONSE.CHANGED, this.key);
     }
+    if (path === 'sys/dev/info') {
+      return this._reply(r, req, RESPONSE.CONTENT, JSON.stringify({ name: 'Bedroom', modelid: this.state.modelid }));
+    }
     if (path === 'sys/dev/status') {
-      if (this.ignoreStatus) return;
+      if (this.ignoreStatus) return undefined;
+      const obs = req.options.find(([n]) => n === OPT.OBSERVE);
+      // Observe=1: cancel the observation with this token
+      if (obs && obs[1].length && obs[1][0] === 1) {
+        this.cancels++;
+        this.observers = this.observers.filter((o) => !(o.req.token.equals(req.token) && o.r.port === r.port));
+        return this._sendStatus(r, req);
+      }
+      // Like the real purifiers: plain status requests are dropped, and too many
+      // live observations make the purifier stop answering.
+      const follow = req.options.some(([n, v]) => n === OPT.BLOCK2 && v.length && v.reduce((x, y) => x * 256 + y, 0) >> 4 > 0);
+      if (!obs && !follow && !this.answerPlain) return undefined; // follow-up blocks are answered
+      if (obs && this.maxObservers && this.observers.length >= this.maxObservers) return undefined;
       const block = req.options.find(([n]) => n === OPT.BLOCK2);
       const v = block && block[1].length ? block[1].reduce((a, x) => a * 256 + x, 0) : 0;
       // block size: the device's own choice, else the one the client asked for

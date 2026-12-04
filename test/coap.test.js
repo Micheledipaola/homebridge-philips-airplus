@@ -178,38 +178,19 @@ test('without sleepDisplayOff the display is left alone', async (t) => {
   assert.ok(device.controls.every((c) => c.aqil === undefined));
 });
 
-test('a purifier that ignores observed requests is polled with plain ones', async (t) => {
-  const device = new FakeCoapDevice({ pm25: 21 });
-  device.ignoreObserve = true;
-  const port = await device.listen();
-  const infos = [];
-  const platform = fakePlatform({});
-  platform.log = { ...platform.log, info: (m) => infos.push(m) };
-  const acc = newAccessory('Bedroom', 'local-127.0.0.1');
-  const dev = new PurifierAccessory(platform, acc, { local: { host: '127.0.0.1', port } });
-  t.after(() => (dev.stop(), device.close()));
-  dev.conn.start();
-  await waitFor(() => dev.state.pm25 === 21, 'status through a plain request', 8000); // observed request times out after 4 s
-  assert.ok(infos.some((m) => /plain status requests/.test(m)));
-  await acc.getService(Service.AirPurifier).getCharacteristic(Characteristic.Active).handleSetRequest(0);
-  await waitFor(() => device.state.pwr === '0' && dev.state.pwr === 0, 'power off confirmed by a poll');
-});
-
 test('responses without the request token are still matched', async (t) => {
   const device = new FakeCoapDevice({ pm25: 9 });
   device.dropToken = true;
-  device.ignoreObserve = true;
   const port = await device.listen();
   const acc = newAccessory('Bedroom', 'local-127.0.0.1');
   const dev = new PurifierAccessory(fakePlatform({}), acc, { local: { host: '127.0.0.1', port } });
   t.after(() => (dev.stop(), device.close()));
   dev.conn.start();
-  await waitFor(() => dev.state.pm25 === 9, 'status', 8000);
+  await waitFor(() => dev.state.pm25 === 9, 'status');
 });
 
-test('the warning names what the purifier sent when the status gets no answer', async (t) => {
+test('the warning explains a purifier that answers the key exchange but not the status', async (t) => {
   const device = new FakeCoapDevice();
-  device.ignoreObserve = true;
   device.ignoreStatus = true;
   const port = await device.listen();
   const warnings = [];
@@ -220,24 +201,48 @@ test('the warning names what the purifier sent when the status gets no answer', 
   t.after(() => (dev.stop(), device.close()));
   dev.conn.start();
   await waitFor(() => warnings.length === 1, 'warning');
-  assert.match(warnings[0], /answered the key exchange but not the status request\. Received: 127\.0\.0\.1:\d+ NON 2\.04/);
+  assert.match(warnings[0], /answered the key exchange but not the status request\. This happens when too many local connections/);
+  assert.match(warnings[0], /unplug it for 10 seconds/);
+  assert.match(warnings[0], /Received: 127\.0\.0\.1:\d+ NON 2\.04/);
 });
 
-test('a status lost to IP fragmentation is read in smaller Block2 blocks', async (t) => {
-  const device = new FakeCoapDevice({ pm25: 14 });
-  device.dropLarge = 300; // whole status (about 450 bytes) never arrives
-  device.honorBlock = true;
+test('reconnecting cancels the old observation, so they never pile up on the purifier', async (t) => {
+  const device = new FakeCoapDevice({ pm25: 5 });
+  device.maxObservers = 2; // a third live observation would make it go quiet
   const port = await device.listen();
-  const infos = [];
-  const platform = fakePlatform({});
-  platform.log = { ...platform.log, info: (m) => infos.push(m) };
   const acc = newAccessory('Bedroom', 'local-127.0.0.1');
-  const dev = new PurifierAccessory(platform, acc, { local: { host: '127.0.0.1', port, statusTimeoutMs: 300 } });
+  const dev = new PurifierAccessory(fakePlatform({}), acc, { local: { host: '127.0.0.1', port } });
   t.after(() => (dev.stop(), device.close()));
   dev.conn.start();
-  // observed and plain requests time out before the block-wise one
-  await waitFor(() => dev.state.pm25 === 14, 'status in blocks');
-  assert.ok(infos.some((m) => /observed status requests in 1024-byte blocks/.test(m)), infos.join('\n'));
-  await acc.getService(Service.AirPurifier).getCharacteristic(Characteristic.Active).handleSetRequest(0);
-  await waitFor(() => dev.state.pwr === 0, 'power off pushed through the block-wise observation');
+  await waitFor(() => dev.conn.connected, 'first connection');
+  for (let i = 0; i < 5; i++) {
+    dev.conn.reconnect();
+    await waitFor(() => dev.conn.connected, `reconnection ${i + 1}`);
+  }
+  assert.equal(device.cancels, 5);
+  assert.equal(device.observers.length, 1);
+  device.state.pm25 = 42;
+  device.notify();
+  await waitFor(() => dev.state.pm25 === 42, 'notification on the live observation');
+});
+
+test('periodic checks use /sys/dev/info and renew a quiet observation by cancelling it first', async (t) => {
+  const device = new FakeCoapDevice({ pm25: 5 });
+  const port = await device.listen();
+  const acc = newAccessory('Bedroom', 'local-127.0.0.1');
+  const dev = new PurifierAccessory(fakePlatform({}), acc, { local: { host: '127.0.0.1', port } });
+  t.after(() => (dev.stop(), device.close()));
+  dev.conn.start();
+  await waitFor(() => dev.conn.connected, 'connection');
+  const before = dev.conn.lastMessageAt;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(await dev.conn._poll(), true); // info request
+  assert.ok(dev.conn.lastMessageAt >= before);
+  assert.equal(device.cancels, 0);
+  dev.conn.lastNotifyAt = 0; // quiet for too long
+  device.state.pm25 = 30;
+  assert.equal(await dev.conn._poll(), true);
+  assert.equal(device.cancels, 1);
+  assert.equal(device.observers.length, 1);
+  assert.equal(dev.state.pm25, 30);
 });

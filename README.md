@@ -124,6 +124,8 @@ Homebridge must be on the same network as the purifier (UDP port 5683). A Philip
 
 Filter reset is not available for local purifiers: reset the counter on the purifier itself.
 
+If the log says the purifier *answered the key exchange but not the status request*: these purifiers keep every local connection ("observation") they are given and stop sending their status when too many pile up. Unplug the purifier for 10 seconds, plug it back in, and make sure nothing else (Home Assistant, other Homebridge plugins, scripts) talks to it on the local network. The plugin keeps a single observation and cancels it before opening a new one.
+
 If the log shows `No answer from the purifier`, run this read-only check from a terminal on the Homebridge machine (Homebridge UI → ⋮ → Terminal) and paste the output into an issue. It sends no commands:
 
 ```bash

@@ -2,6 +2,13 @@
 
 The Home Assistant integration in `custom_components/` is unchanged from upstream and keeps its own history.
 
+## 0.6.0-beta.3 — 2026-12-04
+
+- Local purifiers: these purifiers keep every status observation they are given and stop answering status requests when too many pile up (a known Philips firmware issue). The plugin now keeps a single observation on the same network port, cancels it before opening a new one, and checks that the purifier is reachable with `/sys/dev/info` instead of new status requests. Retries start after 30 s instead of 5 s.
+- Removed the plain and block-wise status fallbacks of beta.1/beta.2: plain status requests are ignored by these purifiers, and every retry added another observation.
+- The warning for a purifier that answers the key exchange but not the status now says what to do (unplug it for 10 seconds, stop other local integrations).
+- `philips-airplus-coap-probe`: key exchange, device info and a single observed status request, cancelled at the end.
+
 ## 0.6.0-beta.2 — 2026-12-01
 
 - Local purifiers: when the status gets no answer, the plugin now also asks for it in smaller pieces (CoAP Block2, 1024, 512 and 256 bytes) and keeps the first way that works. The encrypted status of the AC4236 is larger than one network packet; if the network drops the fragments, small replies such as the key exchange still arrive but the status does not.

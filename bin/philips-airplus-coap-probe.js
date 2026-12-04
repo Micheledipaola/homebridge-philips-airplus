@@ -2,9 +2,8 @@
 'use strict';
 
 // Read-only check of a purifier on the local network (CoAP, port 5683):
-// key exchange, then the status requested in several ways (plain, observed,
-// in Block2 blocks of decreasing size). Prints what the purifier sends back.
-// Sends no commands.
+// key exchange, device info and one observed status request (cancelled at the
+// end). Prints what the purifier sends back. Sends no commands.
 //
 //   npx philips-airplus-coap-probe 192.168.1.50
 
@@ -43,19 +42,16 @@ async function step(name, client, fn) {
     client.close();
     process.exit(1);
   }
-  let status;
-  const tries = [
-    ['2. Status, plain request (GET /sys/dev/status)', () => client.getStatus(8000)],
-    ['3. Status, observed request (Observe)', () => client.observeStatus(() => {}, null, undefined, 5000)],
-    // Smaller blocks avoid IP fragmentation of the large encrypted status.
-    ['4. Status in 1024-byte blocks (Block2)', () => client.getStatus(5000, 6)],
-    ['5. Status in 512-byte blocks (Block2)', () => client.getStatus(5000, 5)],
-    ['6. Status in 256-byte blocks (Block2)', () => client.getStatus(5000, 4)],
-    ['7. Status in 64-byte blocks (Block2)', () => client.getStatus(5000, 2)],
-  ];
-  for (const [name, fn] of tries) {
-    const r = await step(name, client, fn);
-    if (r && !status) status = r;
+  const info = await step('2. Device info (GET /sys/dev/info)', client, () => client.getInfo(5000));
+  if (info && typeof info === 'object') {
+    console.log(`  info: ${JSON.stringify(Object.fromEntries(Object.entries(info).map(([k, v]) => [k, REDACT.test(k) ? '<hidden>' : v])))}`);
+  }
+  // One observation only, cancelled at the end: purifiers stop answering
+  // status requests when observations pile up.
+  const status = await step('3. Status (GET /sys/dev/status, Observe)', client, () => client.observeStatus(() => {}, null, undefined, 8000));
+  await client.cancelObserve();
+  if (!status) {
+    console.log('\nThe purifier answers the key exchange but not the status. Unplug it for 10 seconds, plug it back in, wait until it is on Wi-Fi, stop anything else that talks to it locally (Homebridge, Home Assistant), and run this check again.');
   }
   if (status) {
     const shown = Object.fromEntries(Object.entries(status).map(([k, v]) => [k, REDACT.test(k) ? '<hidden>' : v]));

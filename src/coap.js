@@ -189,6 +189,16 @@ class CoapClient {
     this.socket.on('error', (e) => this.log.debug(`CoAP socket error: ${e.message}`));
   }
 
+  /** Drop waiting requests and observations but keep the socket (same source port). */
+  reset() {
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error('reset'));
+    }
+    this.pending.clear();
+    this.observers.clear();
+  }
+
   close() {
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
@@ -222,9 +232,9 @@ class CoapClient {
     // With an IP address configured, ignore datagrams from anyone else.
     if (rinfo && rinfo.address && /^\d+\.\d+\.\d+\.\d+$/.test(this.host) && rinfo.address !== this.host) return;
     let key = m.token.toString('hex');
-    // Some firmware may not echo the token: a response nobody claims goes to the
+    // Some firmware may not echo the token: a response without one goes to the
     // only request waiting, if there is exactly one.
-    if (m.code >= 0x40 && !this.pending.has(key) && !this.observers.has(key) && this.pending.size === 1) {
+    if (m.code >= 0x40 && !m.token.length && this.pending.size === 1) {
       const only = [...this.pending.keys()][0];
       this.log.debug(`CoAP response with token ${key || '(none)'} taken as the answer to ${only}`);
       key = only;
@@ -264,9 +274,8 @@ class CoapClient {
   }
 
   /** One request, one response. Observe requests stay registered for notifications. */
-  _request({ code, path, payload, observe, block2, onNotify, timeoutMs = REQUEST_TIMEOUT_MS }) {
+  _request({ code, path, payload, observe, block2, onNotify, timeoutMs = REQUEST_TIMEOUT_MS, token = this._token() }) {
     this.open();
-    const token = this._token();
     const key = token.toString('hex');
     const options = pathOptions(path);
     if (observe !== undefined) options.push([OPT.OBSERVE, uintBuf(observe)]);
@@ -332,6 +341,7 @@ class CoapClient {
    */
   async observeStatus(onStatus, onError, szx, timeoutMs) {
     if (this.observeKey) this.observers.delete(this.observeKey);
+    this.observeKey = null;
     const notify = async (msg) => {
       try {
         onStatus(this._decodeStatus(await this._complete(msg, STATUS_PATH)));
@@ -339,9 +349,42 @@ class CoapClient {
         if (onError) onError(e);
       }
     };
-    const { m, key } = await this._request({ code: CODE.GET, path: STATUS_PATH, observe: 0, onNotify: notify, block2: szx, timeoutMs });
-    this.observeKey = key;
+    const token = this._token();
+    this.observeKey = token.toString('hex'); // set now, so a timed-out observation can still be cancelled
+    const { m } = await this._request({ code: CODE.GET, path: STATUS_PATH, observe: 0, onNotify: notify, block2: szx, timeoutMs, token });
     return this._decodeStatus(await this._complete(m, STATUS_PATH));
+  }
+
+  /**
+   * Cancel the current observation (RFC 7641: the same request with Observe=1
+   * and the same token). The purifier keeps observations it is not told to
+   * drop, and stops answering status requests when too many pile up.
+   */
+  async cancelObserve() {
+    const key = this.observeKey;
+    if (!key || !this.socket) return;
+    this.observeKey = null;
+    this.observers.delete(key);
+    try {
+      await this._request({ code: CODE.GET, path: STATUS_PATH, observe: 1, token: Buffer.from(key, 'hex'), timeoutMs: 2000 });
+    } catch {
+      // the purifier may not answer a cancellation; nothing else to do
+    }
+  }
+
+  /** GET /sys/dev/info: a light request that shows whether the purifier is reachable. */
+  async getInfo(timeoutMs) {
+    const { m } = await this._request({ code: CODE.GET, path: '/sys/dev/info', timeoutMs });
+    const text = m.payload.toString('utf8');
+    try {
+      return JSON.parse(text);
+    } catch {
+      try {
+        return JSON.parse(EncryptionContext.decrypt(text));
+      } catch {
+        return text;
+      }
+    }
   }
 
   async _controlOnce(data) {
@@ -382,12 +425,14 @@ class CoapClient {
  * profile into the property names the accessory reads.
  */
 class CoapConnection extends EventEmitter {
-  constructor({ host, port, model, log, createSocket, statusTimeoutMs = 5000 }) {
+  constructor({ host, port, model, log, createSocket, statusTimeoutMs = 8000, retryBaseMs = 30000, renewAfterMs = 15 * 60 * 1000 }) {
     super();
     this.host = String(host).trim();
     this.log = log;
     this.profile = coapProfile(model);
     this.statusTimeoutMs = statusTimeoutMs;
+    this.retryBaseMs = retryBaseMs;
+    this.renewAfterMs = renewAfterMs;
     this.client = new CoapClient({ host: this.host, port: port || 5683, log, createSocket });
     this.connected = false;
     this.connecting = false;
@@ -416,10 +461,9 @@ class CoapConnection extends EventEmitter {
   stop() {
     this.stopped = true;
     clearTimeout(this.timer);
-    clearInterval(this.pollTimer);
     this.connected = false;
     this.connecting = false;
-    this.client.close();
+    this.client.cancelObserve().finally(() => this.client.close());
   }
 
   reconnect() {
@@ -434,16 +478,19 @@ class CoapConnection extends EventEmitter {
     this.connecting = true;
     this.connected = false;
     try {
-      this.client.close();
+      // The purifier keeps every observation it is given and stops answering
+      // when too many pile up, so the old one is cancelled and the same socket
+      // (same source port) is reused.
+      await this.client.cancelObserve();
+      this.client.reset();
       this.synced = false;
       await this.client.sync();
       this.synced = true;
-      const status = await this._firstStatus();
+      const status = await this._observe();
       if (this.stopped) return;
       this.connected = true;
       this.connecting = false;
       this.failures = 0;
-      this.lastNotifyAt = Date.now();
       const msg = `Connected locally to ${this.host}`;
       if (this.attempt === 0 && !this._connectedOnce) this.log.info(msg);
       else this.log.debug(msg);
@@ -453,76 +500,40 @@ class CoapConnection extends EventEmitter {
       this.attempt = 0;
       this.emit('connected');
       this._onStatus(status);
-      clearInterval(this.pollTimer);
-      if (this.noObserve) this.pollTimer = setInterval(() => this._poll(), 15000);
     } catch (e) {
       this.connecting = false;
       if (this.stopped) return;
-      this.attempt = Math.min(this.attempt + 1, 7);
-      const delay = Math.min(5000 * 2 ** (this.attempt - 1), 300000);
+      this.attempt = Math.min(this.attempt + 1, 5);
+      const delay = Math.min(this.retryBaseMs * 2 ** (this.attempt - 1), 300000);
       const msg = `No answer from the purifier at ${this.host} (${e.message}); retrying in ${Math.round(delay / 1000)} s`;
       if (this._warnedOffline) this.log.debug(msg);
       else if (this.synced) {
-        this.log.warn(`${msg}. The purifier answered the key exchange but not the status request. Received: ${this.client.traceSummary()}. Please report this line in the plugin's GitHub issues.`);
+        this.log.warn(
+          `${msg}. The purifier answered the key exchange but not the status request. ` +
+            'This happens when too many local connections have piled up on the purifier: unplug it for 10 seconds and plug it back in, ' +
+            'and make sure nothing else (Home Assistant, other Homebridge plugins, scripts) talks to it on the local network. ' +
+            `Received: ${this.client.traceSummary()}`,
+        );
       } else this.log.warn(`${msg}. Check the IP address and that Homebridge is on the same network as the purifier.`);
       this._warnedOffline = true;
       this.timer = setTimeout(() => this._connect(), delay);
     }
   }
 
-  /**
-   * Status request variants, tried in order until one gets an answer; the one
-   * that works is kept. Smaller blocks avoid IP fragmentation of the large
-   * encrypted status, which some networks drop.
-   */
-  static get STATUS_METHODS() {
-    return [
-      { observe: true },
-      { observe: false },
-      { observe: true, szx: 6 }, // 1024-byte blocks
-      { observe: false, szx: 6 },
-      { observe: false, szx: 5 }, // 512-byte blocks
-      { observe: false, szx: 4 }, // 256-byte blocks
-    ];
-  }
-
-  _readStatus(method, timeoutMs = this.statusTimeoutMs) {
-    if (!method.observe) return this.client.getStatus(timeoutMs, method.szx);
+  /** Observe the status: first answer now, later changes as notifications. */
+  _observe() {
     return this.client.observeStatus(
       (s) => {
         this.lastNotifyAt = Date.now();
         this._onStatus(s);
       },
       (e) => this.log.debug(`CoAP notification ignored: ${e.message}`),
-      method.szx,
-      timeoutMs,
-    );
-  }
-
-  async _firstStatus() {
-    const methods = this.statusMethod ? [this.statusMethod] : CoapConnection.STATUS_METHODS;
-    let last;
-    for (const method of methods) {
-      try {
-        const status = await this._readStatus(method);
-        if (method !== this.statusMethod) {
-          this.statusMethod = method;
-          if (method !== methods[0] || method.szx) {
-            this.log.info(`The purifier answers ${method.observe ? 'observed' : 'plain'} status requests${method.szx ? ` in ${2 ** (method.szx + 4)}-byte blocks` : ''}${method.observe ? '' : ': reading the status every 15 s'}`);
-          }
-        }
-        return status;
-      } catch (e) {
-        last = e;
-        this.log.debug(`Status request ${JSON.stringify(method)} failed (${e.message}). Received: ${this.client.traceSummary()}`);
-      }
-    }
-    if (this.statusMethod) this.statusMethod = null; // stopped working: try them all next time
-    throw last;
-  }
-
-  get noObserve() {
-    return !!this.statusMethod && !this.statusMethod.observe;
+      undefined,
+      this.statusTimeoutMs,
+    ).then((s) => {
+      this.lastNotifyAt = Date.now();
+      return s;
+    });
   }
 
   _onStatus(reported) {
@@ -539,30 +550,35 @@ class CoapConnection extends EventEmitter {
     this.emit('message', { data: { portName: this.ports.status, properties: this.profile.fromDevice(reported) } }, 'coap');
   }
 
+  /**
+   * Periodic check. Plain status requests are ignored by these purifiers, so
+   * the status only comes from the observation; the check asks /sys/dev/info
+   * (any answer means the purifier is reachable) and renews the observation,
+   * cancelling the old one, when no update has come for a long time.
+   */
   async _poll() {
-    if (!this.connected) return false;
+    if (!this.connected || this.polling) return false;
+    this.polling = true;
     try {
-      const m = this.statusMethod || { observe: false };
-      if (this.noObserve) {
-        this._onStatus(await this._readStatus(m));
-      } else if (Date.now() - this.lastNotifyAt > 5 * 60 * 1000) {
-        // Observations can silently expire on the device: renew if quiet.
-        const s = await this._readStatus(m);
-        this.lastNotifyAt = Date.now();
-        this._onStatus(s);
+      if (Date.now() - this.lastNotifyAt > this.renewAfterMs) {
+        await this.client.cancelObserve();
+        this._onStatus(await this._observe());
       } else {
-        this._onStatus(await this._readStatus({ observe: false, szx: m.szx }));
+        await this.client.getInfo();
+        this.lastMessageAt = Date.now();
       }
       this.failures = 0;
       return true;
     } catch (e) {
       this.failures++;
-      this.log.debug(`Status request failed (${e.message})`);
+      this.log.debug(`Check of the purifier failed (${e.message})`);
       if (this.failures >= 3) {
         this.failures = 0;
         this.reconnect();
       }
       return false;
+    } finally {
+      this.polling = false;
     }
   }
 
@@ -597,7 +613,6 @@ class CoapConnection extends EventEmitter {
       } catch (e) {
         this.log.warn(`Command not confirmed by the purifier (${e.message})`);
       }
-      await this._poll();
     });
     return true;
   }
