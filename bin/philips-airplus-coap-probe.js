@@ -2,8 +2,9 @@
 'use strict';
 
 // Read-only check of a purifier on the local network (CoAP, port 5683):
-// key exchange, device info and one observed status request (cancelled at the
-// end). Prints what the purifier sends back. Sends no commands.
+// key exchange, device info, the observed status (whole, then in blocks; each
+// observation cancelled) and an empty command that changes nothing. Prints
+// what the purifier sends back.
 //
 //   npx philips-airplus-coap-probe 192.168.1.50
 
@@ -48,8 +49,26 @@ async function step(name, client, fn) {
   }
   // One observation only, cancelled at the end: purifiers stop answering
   // status requests when observations pile up.
-  const status = await step('3. Status (GET /sys/dev/status, Observe)', client, () => client.observeStatus(() => {}, null, undefined, 8000));
-  await client.cancelObserve();
+  let status;
+  const tries = [
+    ['3. Status (GET /sys/dev/status, Observe)', undefined],
+    // Smaller blocks: the encrypted status can be larger than one network packet.
+    ['4. Status in 512-byte blocks (Observe + Block2)', 5],
+    ['5. Status in 64-byte blocks (Observe + Block2)', 2],
+  ];
+  for (const [name, szx] of tries) {
+    const r = await step(name, client, () => client.observeStatus(() => {}, null, szx, 8000));
+    await client.cancelObserve();
+    if (r) {
+      status = r;
+      break;
+    }
+  }
+  // An empty command changes nothing on the purifier; it checks that commands
+  // (encrypted with the exchanged key) are accepted.
+  await step('6. Empty command, changes nothing (POST /sys/dev/control)', client, async () => {
+    if (!(await client.control({}))) throw new Error('not accepted');
+  });
   if (!status) {
     console.log('\nThe purifier answers the key exchange but not the status. Unplug it for 10 seconds, plug it back in, wait until it is on Wi-Fi, stop anything else that talks to it locally (Homebridge, Home Assistant), and run this check again.');
   }

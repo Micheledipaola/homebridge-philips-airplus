@@ -2,6 +2,11 @@
 
 The Home Assistant integration in `custom_components/` is unchanged from upstream and keeps its own history.
 
+## 0.6.0-beta.4 — 2026-12-05
+
+- Local purifiers: if the whole status never arrives, the observed status is requested in 512-byte and then 64-byte blocks (Block2), cancelling each failed observation first; the block size that works is kept. Newer models (AC4221) answer the key exchange and the device info but not the whole status, which is larger than one network packet.
+- `philips-airplus-coap-probe`: also tries the observed status in 512- and 64-byte blocks, and sends an empty command that changes nothing, to check that commands are accepted.
+
 ## 0.6.0-beta.3 — 2026-12-04
 
 - Local purifiers: these purifiers keep every status observation they are given and stop answering status requests when too many pile up (a known Philips firmware issue). The plugin now keeps a single observation on the same network port, cancels it before opening a new one, and checks that the purifier is reachable with `/sys/dev/info` instead of new status requests. Retries start after 30 s instead of 5 s.

@@ -246,3 +246,27 @@ test('periodic checks use /sys/dev/info and renew a quiet observation by cancell
   assert.equal(device.observers.length, 1);
   assert.equal(dev.state.pm25, 30);
 });
+
+test('a status too large to arrive whole is observed in blocks, cancelling the failed observation', async (t) => {
+  const device = new FakeCoapDevice({ pm25: 14 });
+  device.dropLarge = 300; // the whole status (about 450 bytes) never arrives
+  device.honorBlock = true;
+  const port = await device.listen();
+  const infos = [];
+  const platform = fakePlatform({});
+  platform.log = { ...platform.log, info: (m) => infos.push(m) };
+  const acc = newAccessory('Bedroom', 'local-127.0.0.1');
+  const dev = new PurifierAccessory(platform, acc, { local: { host: '127.0.0.1', port, statusTimeoutMs: 300 } });
+  t.after(() => (dev.stop(), device.close()));
+  dev.conn.start();
+  await waitFor(() => dev.state.pm25 === 14, 'status in blocks');
+  assert.ok(infos.some((m) => /status in 512-byte blocks/.test(m)), infos.join('\n'));
+  assert.equal(device.cancels, 1);
+  assert.equal(device.observers.length, 1);
+  device.state.pm25 = 50;
+  device.notify();
+  await waitFor(() => dev.state.pm25 === 50, 'block-wise notification');
+  dev.conn.reconnect();
+  await waitFor(() => dev.conn.connected && device.cancels === 2, 'reconnection');
+  assert.equal(device.observers.length, 1); // the remembered block size is used directly
+});

@@ -360,13 +360,13 @@ class CoapClient {
    * and the same token). The purifier keeps observations it is not told to
    * drop, and stops answering status requests when too many pile up.
    */
-  async cancelObserve() {
+  async cancelObserve(timeoutMs = this.cancelTimeoutMs || 2000) {
     const key = this.observeKey;
     if (!key || !this.socket) return;
     this.observeKey = null;
     this.observers.delete(key);
     try {
-      await this._request({ code: CODE.GET, path: STATUS_PATH, observe: 1, token: Buffer.from(key, 'hex'), timeoutMs: 2000 });
+      await this._request({ code: CODE.GET, path: STATUS_PATH, observe: 1, token: Buffer.from(key, 'hex'), timeoutMs });
     } catch {
       // the purifier may not answer a cancellation; nothing else to do
     }
@@ -434,6 +434,7 @@ class CoapConnection extends EventEmitter {
     this.retryBaseMs = retryBaseMs;
     this.renewAfterMs = renewAfterMs;
     this.client = new CoapClient({ host: this.host, port: port || 5683, log, createSocket });
+    this.client.cancelTimeoutMs = Math.min(2000, statusTimeoutMs);
     this.connected = false;
     this.connecting = false;
     this.stopped = true;
@@ -486,7 +487,7 @@ class CoapConnection extends EventEmitter {
       this.synced = false;
       await this.client.sync();
       this.synced = true;
-      const status = await this._observe();
+      const status = await this._firstStatus();
       if (this.stopped) return;
       this.connected = true;
       this.connecting = false;
@@ -521,14 +522,39 @@ class CoapConnection extends EventEmitter {
   }
 
   /** Observe the status: first answer now, later changes as notifications. */
-  _observe() {
+  /**
+   * First status. If the whole answer never arrives, ask for it in blocks
+   * (Block2): the encrypted status of newer models is larger than one network
+   * packet, and some networks drop the fragments. Each failed observation is
+   * cancelled before the next try; the block size that works is kept.
+   */
+  async _firstStatus() {
+    const sizes = this.blockSzx !== undefined ? [this.blockSzx] : [null, 5, 2]; // whole, 512 B, 64 B
+    let last;
+    for (const szx of sizes) {
+      try {
+        const status = await this._observe(szx === null ? undefined : szx);
+        if (this.blockSzx === undefined && szx !== null) this.log.info(`The purifier sends its status in ${2 ** (szx + 4)}-byte blocks`);
+        this.blockSzx = szx;
+        return status;
+      } catch (e) {
+        last = e;
+        this.log.debug(`Observed status${szx === null ? '' : ` in ${2 ** (szx + 4)}-byte blocks`} failed (${e.message}). Received: ${this.client.traceSummary()}`);
+        await this.client.cancelObserve();
+      }
+    }
+    this.blockSzx = undefined;
+    throw last;
+  }
+
+  _observe(szx = this.blockSzx === null ? undefined : this.blockSzx) {
     return this.client.observeStatus(
       (s) => {
         this.lastNotifyAt = Date.now();
         this._onStatus(s);
       },
       (e) => this.log.debug(`CoAP notification ignored: ${e.message}`),
-      undefined,
+      szx,
       this.statusTimeoutMs,
     ).then((s) => {
       this.lastNotifyAt = Date.now();
