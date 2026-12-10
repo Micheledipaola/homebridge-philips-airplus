@@ -2,6 +2,11 @@
 
 The Home Assistant integration in `custom_components/` is unchanged from upstream and keeps its own history.
 
+## 0.6.0-beta.5 — 2026-12-10
+
+- Local purifiers: requests now use 2-byte tokens from a counter, exactly like aiocoap (used by aioairctrl, the Home Assistant integration and homebridge-philips-air-purifier-complete). It was the only byte-level difference from those clients: the AC4221 answered the key exchange but ignored status requests with the 4-byte tokens used so far.
+- `philips-airplus-aircloud-probe`: also hides DeviceId, ProductId, the activation IP address and the serial number (D01S0D).
+
 ## 0.6.0-beta.4 — 2026-12-05
 
 - Local purifiers: if the whole status never arrives, the observed status is requested in 512-byte and then 64-byte blocks (Block2), cancelling each failed observation first; the block size that works is kept. Newer models (AC4221) answer the key exchange and the device info but not the whole status, which is larger than one network packet.

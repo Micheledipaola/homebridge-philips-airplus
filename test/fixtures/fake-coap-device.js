@@ -68,6 +68,7 @@ class FakeCoapDevice {
   _on(buf, r) {
     if (this.silent) return;
     const req = decode(buf);
+    this.tokenLengths = [...(this.tokenLengths || []), req.token.length];
     if (req.type === TYPE.ACK || req.type === TYPE.RST) return;
     const path = req.options.filter(([n]) => n === OPT.URI_PATH).map(([, v]) => v.toString()).join('/');
     if (path === 'sys/dev/sync') {

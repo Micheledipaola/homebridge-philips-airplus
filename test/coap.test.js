@@ -270,3 +270,10 @@ test('a status too large to arrive whole is observed in blocks, cancelling the f
   await waitFor(() => dev.conn.connected && device.cancels === 2, 'reconnection');
   assert.equal(device.observers.length, 1); // the remembered block size is used directly
 });
+
+test('requests use 2-byte tokens like aiocoap (newer purifiers ignore longer ones)', async (t) => {
+  const { device, stop } = await setup({});
+  t.after(stop);
+  assert.ok(device.tokenLengths.length >= 2);
+  assert.ok(device.tokenLengths.every((n) => n === 2), JSON.stringify(device.tokenLengths));
+});

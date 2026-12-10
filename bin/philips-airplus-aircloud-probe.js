@@ -10,7 +10,9 @@
 const readline = require('node:readline/promises');
 const { AirCloudLogin, AirCloudClient, loadSigningKey } = require('../src/aircloud');
 
-const SECRET_KEY = /(mac|serial|ssid|^ip$|ipaddr|token|uuid|^sn$|^id$|device_id|bssid|email|user|owner|secret|key|sign|cert|url|path)/i;
+// Hidden: identifiers (DeviceId, ProductId, device_id…), addresses (mac, *_ip),
+// serial numbers (D01S0D on current firmware), credentials. modelid is kept.
+const SECRET_KEY = /(mac|serial|ssid|^ip$|_ip$|ipaddr|token|uuid|^sn$|(?<!model)_?id$|bssid|email|user|owner|secret|key|sign|cert|url|path|^D01S0D$)/i;
 
 function redact(obj) {
   if (Array.isArray(obj)) return obj.map(redact);

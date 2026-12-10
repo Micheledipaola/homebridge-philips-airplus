@@ -172,6 +172,7 @@ class CoapClient {
     this.pending = new Map(); // token hex -> { resolve, reject, timer }
     this.observers = new Map(); // token hex -> callback(message)
     this.mid = crypto.randomInt(0, 0xffff);
+    this.tokenCounter = crypto.randomInt(0, 0xffff);
     this.enc = new EncryptionContext();
     this.trace = []; // last datagrams received, for diagnostics
   }
@@ -269,8 +270,16 @@ class CoapClient {
     if (obs) obs(m);
   }
 
+  /**
+   * 2-byte tokens from a counter, like aiocoap (used by aioairctrl and the
+   * Home Assistant integration). Newer purifiers such as the AC4221 answer the
+   * key exchange with any token but ignore status requests with 4-byte tokens.
+   */
   _token() {
-    return crypto.randomBytes(4);
+    this.tokenCounter = (this.tokenCounter + 1) & 0xffff;
+    const b = Buffer.alloc(2);
+    b.writeUInt16BE(this.tokenCounter);
+    return b;
   }
 
   /** One request, one response. Observe requests stay registered for notifications. */
